@@ -2043,6 +2043,20 @@ export function createPullRequestEnvironmentAtoms<R, E>(
       staleTimeMs: 60_000,
       refreshTrigger: refRefreshTrigger,
     }),
+    artifacts: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:pull-requests:artifacts",
+      tag: WS_METHODS.pullRequestsArtifacts,
+      execute: (input) => routedRequest(WS_METHODS.pullRequestsArtifacts, input),
+      staleTimeMs: 60_000,
+      refreshTrigger: refRefreshTrigger,
+    }),
+    artifact: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:pull-requests:artifact",
+      tag: WS_METHODS.pullRequestsArtifact,
+      execute: (input) => routedRequest(WS_METHODS.pullRequestsArtifact, input),
+      staleTimeMs: 60_000,
+      refreshTrigger: refRefreshTrigger,
+    }),
     /**
      * One write in flight per change request: the host applies these in order, and a reader
      * ticking down a file list faster than the round trip would otherwise race their own presses.

@@ -15,6 +15,7 @@ export type PullRequestAnchor =
   | { readonly kind: "code" }
   | { readonly kind: "commits" }
   | { readonly kind: "checks" }
+  | { readonly kind: "artifacts"; readonly artifactNumber?: number }
   | {
       readonly kind: "diff";
       readonly digest: string;
@@ -59,6 +60,17 @@ function pullRequestPathTab(pathname: string): PullRequestAnchor | null {
     case "checks":
     case "pipelines":
       return rest === "" ? { kind: "checks" } : null;
+    case "artifacts": {
+      const trimmed = rest.replace(/\/$/, "");
+      if (trimmed === "") return { kind: "artifacts" };
+      if (/^\d+$/.test(trimmed)) {
+        const artifactNumber = Number(trimmed);
+        return Number.isSafeInteger(artifactNumber) && artifactNumber >= 1
+          ? { kind: "artifacts", artifactNumber }
+          : null;
+      }
+      return null;
+    }
     default:
       return null;
   }

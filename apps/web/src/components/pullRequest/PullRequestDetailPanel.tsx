@@ -137,6 +137,7 @@ import { pullRequestMarkdownExtensions } from "./pullRequestMarkdown.logic";
 import { PullRequestComposer } from "./PullRequestComposer";
 import { PullRequestSummaryTab } from "./PullRequestSummaryTab";
 import { PullRequestTimelineTab } from "./PullRequestTimelineTab";
+import { PullRequestArtifactsTab } from "./PullRequestArtifactsTab";
 import {
   buildAddSelectionToAgentHandoff,
   buildAskAboutGuideStopHandoff,
@@ -319,6 +320,7 @@ const TABS: ReadonlyArray<{ value: PullRequestDetailTab; label: string | Msg }> 
   { value: "guide", label: msg({ context: "pull request tab" })`Guide` },
   { value: "timeline", label: msg({ context: "pull request tab" })`Timeline` },
   { value: "code", label: msg({ context: "pull request tab" })`Code` },
+  { value: "artifacts", label: msg({ context: "pull request tab" })`Artifacts` },
 ];
 
 // Defer the diff viewer's worker pool until Code is approached.
@@ -389,6 +391,8 @@ function linkedTab(anchor: PullRequestAnchor | null): PullRequestDetailTab | nul
     case "checks":
     case "summary":
       return "summary";
+    case "artifacts":
+      return "artifacts";
     default:
       return null;
   }
@@ -536,8 +540,12 @@ export function PullRequestDetailPanel({
     observedAt,
   } = usePullRequestDetail(environmentId, reference, matchingListEntry, { loadActivity });
   const codeTabAvailable = detail === null || detail.capabilities.diff;
+  const artifactsTabAvailable =
+    detail === null ? requestedTab === "artifacts" : detail.capabilities.artifacts === true;
   const isTabAvailable = (value: PullRequestDetailTab) =>
-    (value !== "code" || codeTabAvailable) && (value !== "guide" || reviewGuidesEnabled);
+    (value !== "code" || codeTabAvailable) &&
+    (value !== "guide" || reviewGuidesEnabled) &&
+    (value !== "artifacts" || artifactsTabAvailable);
   // An unavailable tab falls back without overwriting the saved selection.
   const tab = isTabAvailable(requestedTab) ? requestedTab : "summary";
   const selectTab = (next: PullRequestDetailTab) => {
@@ -635,6 +643,9 @@ export function PullRequestDetailPanel({
     },
     code: (node: HTMLElement | null) => {
       scrollerByTab.current.code = node;
+    },
+    artifacts: (node: HTMLElement | null) => {
+      scrollerByTab.current.artifacts = node;
     },
   }));
   const foldRef = useRef<HTMLDivElement | null>(null);
@@ -2540,6 +2551,22 @@ export function PullRequestDetailPanel({
                     onRevealSettled={settleReveal}
                   />
                 </Suspense>
+              </div>
+            ) : null}
+            {mountedTabs.has("artifacts") ? (
+              <div className={cn("absolute inset-0", tab !== "artifacts" && "invisible")}>
+                <PullRequestArtifactsTab
+                  key={tabScopeKey}
+                  scrollerRef={scrollerRefs.artifacts}
+                  revealUrl={tab === "artifacts" ? revealUrl : undefined}
+                  onRevealSettled={settleRevealStable}
+                  environmentId={environmentId}
+                  threadRef={threadRef}
+                  reference={reference}
+                  detail={detail}
+                  onOpenCommit={openCommit}
+                  onRefreshFromHost={refreshFromHostStable}
+                />
               </div>
             ) : null}
           </PullRequestMarkdownContext>

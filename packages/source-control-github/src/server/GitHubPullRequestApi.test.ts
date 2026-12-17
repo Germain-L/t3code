@@ -3603,4 +3603,275 @@ layer("GitHubPullRequestApi.layer", (it) => {
       expect(varsAt(2)["_0_pullRequestId"]).toEqual("PR_25");
     }),
   );
+
+  it.effect("lists native pull request artifacts across pages with commit_oid=all", () =>
+    Effect.gen(function* () {
+      mockedExecute
+        .mockReturnValueOnce(
+          Effect.succeed(
+            output(
+              encodeJson([
+                {
+                  id: 101,
+                  number: 1,
+                  type: "generic",
+                  name: "Assessment",
+                  body: "## Looks good",
+                  commit_oid: "a".repeat(40),
+                  creator: { login: "alice", id: 1 },
+                  updated_by_actor: null,
+                  created_at: "2026-12-15T10:00:00Z",
+                  updated_at: "2026-12-15T10:00:00Z",
+                },
+              ]),
+              false,
+              false,
+              {
+                link: '<https://api.github.com/repos/acme/web/pulls/7/artifacts?commit_oid=all&per_page=30&page=2>; rel="next"',
+              },
+            ),
+          ),
+        )
+        .mockReturnValueOnce(
+          Effect.succeed(
+            output(
+              encodeJson([
+                {
+                  id: 102,
+                  number: 2,
+                  type: "embedded_html",
+                  name: "Visual Diff",
+                  body: "<!doctype html><html><body>slider</body></html>",
+                  commit_oid: null,
+                  creator: { login: "github-actions[bot]", id: 2 },
+                  updated_by_actor: null,
+                  created_at: "2026-12-15T11:00:00Z",
+                  updated_at: null,
+                },
+              ]),
+            ),
+          ),
+        );
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+
+      const result = yield* cli.listPullRequestArtifacts(pullRequestInput);
+
+      expect(mockedExecute.mock.calls.map(([call]) => call)).toEqual([
+        expect.objectContaining({
+          kind: "rest",
+          path: "repos/acme/web/pulls/7/artifacts?commit_oid=all&per_page=30&page=1",
+        }),
+        expect.objectContaining({
+          kind: "rest",
+          path: "repos/acme/web/pulls/7/artifacts?commit_oid=all&per_page=30&page=2",
+        }),
+      ]);
+      expect(result.truncated).toBe(false);
+      expect(result.unavailableReason).toBeUndefined();
+      expect(
+        result.artifacts.map((artifact) => [artifact.number, artifact.kind, artifact.name]),
+      ).toEqual([
+        [1, "markdown", "Assessment"],
+        [2, "html", "Visual Diff"],
+      ]);
+    }),
+  );
+
+  it.effect("maps 404, 403, and 401 on artifacts endpoint to structured unavailable reasons", () =>
+    Effect.gen(function* () {
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+
+      mockedExecute.mockReturnValueOnce(
+        Effect.fail(
+          new GitHubRequestPolicy.GitHubApiNotFoundError({
+            host: "github.com",
+            operation: "listPullRequestArtifacts",
+          }),
+        ),
+      );
+      expect(yield* cli.listPullRequestArtifacts(pullRequestInput)).toEqual({
+        artifacts: [],
+        truncated: false,
+        unavailableReason: "feature-unavailable",
+      });
+
+      mockedExecute.mockReturnValueOnce(
+        Effect.fail(
+          new GitHubRequestPolicy.GitHubApiResponseError({
+            host: "github.com",
+            operation: "listPullRequestArtifacts",
+            status: 403,
+            githubErrorTypes: [],
+          }),
+        ),
+      );
+      expect(yield* cli.listPullRequestArtifacts(pullRequestInput)).toEqual({
+        artifacts: [],
+        truncated: false,
+        unavailableReason: "permission-denied",
+      });
+
+      mockedExecute.mockReturnValueOnce(
+        Effect.fail(
+          new GitHubRequestPolicy.GitHubApiAuthenticationError({
+            host: "github.com",
+            operation: "listPullRequestArtifacts",
+          }),
+        ),
+      );
+      expect(yield* cli.listPullRequestArtifacts(pullRequestInput)).toEqual({
+        artifacts: [],
+        truncated: false,
+        unavailableReason: "authentication-required",
+      });
+
+      mockedExecute.mockReturnValueOnce(
+        Effect.fail(
+          new GitHubRequestPolicy.GitHubApiResponseError({
+            host: "github.com",
+            operation: "listPullRequestArtifacts",
+            status: 503,
+            githubErrorTypes: [],
+          }),
+        ),
+      );
+      const failure = yield* Effect.flip(cli.listPullRequestArtifacts(pullRequestInput));
+      expect(failure._tag).toBe("GitHubApiResponseError");
+    }),
+  );
+
+  it.effect(
+    "halves per_page when a response is truncated and fetches single artifacts by number",
+    () =>
+      Effect.gen(function* () {
+        mockedExecute
+          .mockReturnValueOnce(Effect.succeed(output('[{"truncated', true)))
+          .mockReturnValueOnce(
+            Effect.succeed(
+              output(
+                encodeJson([
+                  {
+                    id: 201,
+                    number: 3,
+                    type: "embedded_html",
+                    name: "Large Visual Diff",
+                    body: "<h1>Visual</h1>",
+                    commit_oid: "b".repeat(40),
+                    creator: { login: "alice", id: 1 },
+                    updated_by_actor: null,
+                    created_at: "2026-12-15T10:00:00Z",
+                    updated_at: null,
+                  },
+                ]),
+              ),
+            ),
+          )
+          .mockReturnValueOnce(
+            Effect.succeed(
+              output(
+                encodeJson({
+                  artifact: {
+                    id: 201,
+                    number: 3,
+                    type: "embedded_html",
+                    name: "Large Visual Diff",
+                    body: "<h1>Visual</h1>",
+                    commit_oid: "b".repeat(40),
+                    creator: { login: "alice", id: 1 },
+                    updated_by_actor: null,
+                    created_at: "2026-12-15T10:00:00Z",
+                    updated_at: null,
+                  },
+                  versions: [],
+                  has_next_page: false,
+                }),
+              ),
+            ),
+          );
+        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+
+        const list = yield* cli.listPullRequestArtifacts(pullRequestInput);
+        expect(list.artifacts.map((item) => item.number)).toEqual([3]);
+        expect(mockedExecute.mock.calls.slice(0, 2).map(([call]) => call)).toEqual([
+          expect.objectContaining({
+            kind: "rest",
+            path: "repos/acme/web/pulls/7/artifacts?commit_oid=all&per_page=30&page=1",
+          }),
+          expect.objectContaining({
+            kind: "rest",
+            path: "repos/acme/web/pulls/7/artifacts?commit_oid=all&per_page=15&page=1",
+          }),
+        ]);
+
+        const single = yield* cli.getPullRequestArtifact({
+          ...pullRequestInput,
+          artifactNumber: 3,
+        });
+        expect(single.name).toBe("Large Visual Diff");
+        expect(single.body).toBe("<h1>Visual</h1>");
+      }),
+  );
+
+  it.effect(
+    "marks truncated when skipping a >8 MB artifact at per_page=1 or stopping at exact page/request caps",
+    () =>
+      Effect.gen(function* () {
+        const makeRow = (id: number) => ({
+          id,
+          number: id,
+          type: "generic",
+          name: `Artifact ${id}`,
+          body: "ok",
+          commit_oid: null,
+          creator: null,
+          updated_by_actor: null,
+          created_at: "2026-12-15T10:00:00Z",
+          updated_at: null,
+        });
+        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+
+        // 1) Halve 30 -> 15 -> 7 -> 3 -> 1, skip oversized artifact at per_page=1&page=1,
+        // then recover page=2 with no next page.
+        mockedExecute
+          .mockReturnValueOnce(Effect.succeed(output("[", true)))
+          .mockReturnValueOnce(Effect.succeed(output("[", true)))
+          .mockReturnValueOnce(Effect.succeed(output("[", true)))
+          .mockReturnValueOnce(Effect.succeed(output("[", true)))
+          .mockReturnValueOnce(Effect.succeed(output("[", true)))
+          .mockReturnValueOnce(Effect.succeed(output(encodeJson([makeRow(2)]))));
+        const skippedResult = yield* cli.listPullRequestArtifacts(pullRequestInput);
+        expect(skippedResult.truncated).toBe(true);
+        expect(skippedResult.artifacts.map((item) => item.number)).toEqual([2]);
+
+        // 2) Exact 150 artifacts at page boundary with rel="next" present must still set truncated=true.
+        mockedExecute.mockReset();
+        const nextHeaders = {
+          link: '<https://api.github.com/repos/acme/web/pulls/7/artifacts?commit_oid=all&per_page=30&page=6>; rel="next"',
+        };
+        for (let pageIndex = 0; pageIndex < 5; pageIndex += 1) {
+          const rows = Array.from({ length: 30 }, (_, idx) => makeRow(pageIndex * 30 + idx + 1));
+          mockedExecute.mockReturnValueOnce(
+            Effect.succeed(output(encodeJson(rows), false, false, nextHeaders)),
+          );
+        }
+        const cappedCount = yield* cli.listPullRequestArtifacts(pullRequestInput);
+        expect(cappedCount.artifacts).toHaveLength(150);
+        expect(cappedCount.truncated).toBe(true);
+
+        // 3) Exhausting the 8-request cap on a halving retry (before per_page reaches 1)
+        // must still set truncated=true.
+        mockedExecute.mockReset();
+        for (let idx = 0; idx < 4; idx += 1) {
+          mockedExecute.mockReturnValueOnce(
+            Effect.succeed(output(encodeJson([makeRow(idx + 1)]), false, false, nextHeaders)),
+          );
+        }
+        for (let idx = 0; idx < 4; idx += 1) {
+          mockedExecute.mockReturnValueOnce(Effect.succeed(output("[", true)));
+        }
+        const cappedRequests = yield* cli.listPullRequestArtifacts(pullRequestInput);
+        expect(cappedRequests.artifacts).toHaveLength(4);
+        expect(cappedRequests.truncated).toBe(true);
+      }),
+  );
 });

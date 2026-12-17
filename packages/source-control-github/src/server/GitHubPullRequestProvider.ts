@@ -79,6 +79,7 @@ const CAPABILITIES: PullRequestCapabilities = {
   // after a push is CI that never started rather than a read that saw nothing.
   checksAlwaysReport: true,
   withheldFileDiff: true,
+  artifacts: true,
 };
 
 const UNAVAILABLE_REQUIREMENT = {
@@ -735,6 +736,27 @@ export const make = Effect.gen(function* () {
 
     getFileStats: (input) =>
       cli.getPullRequestFileStats(input).pipe(Effect.mapError(fail("getFileStats"))),
+    listArtifacts: (input) =>
+      cli.listPullRequestArtifacts(input).pipe(
+        Effect.map((result) => ({
+          ...result,
+          artifacts: result.artifacts.map((artifact) => ({
+            ...artifact,
+            creator: withAvatar(artifact.creator, new Map(), input.host),
+            updatedBy: withAvatar(artifact.updatedBy, new Map(), input.host),
+          })),
+        })),
+        Effect.mapError(fail("listArtifacts")),
+      ),
+    getArtifact: (input) =>
+      cli.getPullRequestArtifact(input).pipe(
+        Effect.map((artifact) => ({
+          ...artifact,
+          creator: withAvatar(artifact.creator, new Map(), input.host),
+          updatedBy: withAvatar(artifact.updatedBy, new Map(), input.host),
+        })),
+        Effect.mapError(fail("getArtifact")),
+      ),
     setFilesViewed: (input) =>
       cli.setPullRequestFilesViewed(input).pipe(Effect.mapError(fail("setFilesViewed"))),
 

@@ -895,6 +895,37 @@ describe("DesktopWindow", () => {
 
         assert.isTrue(prevented);
         assert.deepEqual(openedExternalUrls, ["https://accounts.microsoft.com/oauth"]);
+
+        const willFrameNavigate = fakeWindow.webContentsListeners.get("will-frame-navigate");
+        if (!willFrameNavigate) {
+          return yield* Effect.die("will-frame-navigate listener was not registered");
+        }
+        const blockSrcdocEscape = vi.fn();
+        willFrameNavigate({
+          isMainFrame: false,
+          url: "https://evil.example/steal",
+          frame: { url: "about:srcdoc" },
+          preventDefault: blockSrcdocEscape,
+        });
+        assert.equal(blockSrcdocEscape.mock.calls.length, 1);
+
+        const allowInitialSrcdoc = vi.fn();
+        willFrameNavigate({
+          isMainFrame: false,
+          url: "about:srcdoc",
+          frame: { url: "about:srcdoc" },
+          preventDefault: allowInitialSrcdoc,
+        });
+        assert.equal(allowInitialSrcdoc.mock.calls.length, 0);
+
+        const allowAssetSubframe = vi.fn();
+        willFrameNavigate({
+          isMainFrame: false,
+          url: "http://127.0.0.1:3773/api/assets/doc.html",
+          frame: { url: "http://127.0.0.1:3773/api/assets/prev.html" },
+          preventDefault: allowAssetSubframe,
+        });
+        assert.equal(allowAssetSubframe.mock.calls.length, 0);
       }).pipe(Effect.provide(layer));
     }),
   );

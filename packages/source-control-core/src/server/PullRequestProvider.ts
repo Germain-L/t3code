@@ -7,6 +7,8 @@ import type {
   PullRequestStackHead,
   PullRequestActivity,
   PullRequestActor,
+  PullRequestArtifact,
+  PullRequestArtifactsUnavailableReason,
   PullRequestReferenceCandidate,
   PullRequestReferenceSigil,
   PullRequestBaseComparison,
@@ -325,6 +327,12 @@ export interface ProviderFilesViewed {
   readonly truncated: boolean;
 }
 
+export interface ProviderPullRequestArtifacts {
+  readonly artifacts: ReadonlyArray<PullRequestArtifact>;
+  readonly truncated: boolean;
+  readonly unavailableReason?: PullRequestArtifactsUnavailableReason;
+}
+
 export interface ProviderFileStats {
   readonly files: ReadonlyArray<{
     readonly path: string;
@@ -561,6 +569,16 @@ export interface PullRequestProviderApi {
   readonly getFileStats?: (
     input: ProviderRepositoryRef & { readonly number: number },
   ) => Effect.Effect<ProviderFileStats, PullRequestProviderError>;
+
+  /** Native pull request artifacts attached to a change request. Optional: absent means unsupported. */
+  readonly listArtifacts?: (
+    input: ProviderRepositoryRef & { readonly number: number },
+  ) => Effect.Effect<ProviderPullRequestArtifacts, PullRequestProviderError>;
+
+  /** Reads one native pull request artifact by number on body cache miss. */
+  readonly getArtifact?: (
+    input: ProviderRepositoryRef & { readonly number: number; readonly artifactNumber: number },
+  ) => Effect.Effect<PullRequestArtifact, PullRequestProviderError>;
 
   /**
    * A host with no bulk form is still owed one round trip for the batch rather than one per
