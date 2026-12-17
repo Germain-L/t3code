@@ -325,6 +325,8 @@ export const PullRequestCapabilities = Schema.Struct({
   checksAlwaysReport: Schema.optional(Schema.Boolean),
   /** The diff can read one file the paged diff withheld as too large (`PullRequestDiffInput.path`). */
   withheldFileDiff: Schema.optional(Schema.Boolean),
+  /** The host exposes native pull request artifacts (read-only). */
+  artifacts: Schema.optional(Schema.Boolean),
 });
 export type PullRequestCapabilities = typeof PullRequestCapabilities.Type;
 
@@ -839,6 +841,53 @@ export const PullRequestChangeBreakdown = Schema.NullOr(
   }),
 );
 export type PullRequestChangeBreakdown = typeof PullRequestChangeBreakdown.Type;
+
+export const PullRequestArtifactKind = Schema.Literals(["markdown", "html"]);
+export type PullRequestArtifactKind = typeof PullRequestArtifactKind.Type;
+
+export const PullRequestArtifactSummary = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  number: PositiveInt,
+  name: TrimmedNonEmptyString,
+  kind: PullRequestArtifactKind,
+  bodyBytes: NonNegativeInt,
+  url: Schema.NullOr(TrimmedNonEmptyString),
+  commitOid: Schema.NullOr(TrimmedNonEmptyString),
+  creator: Schema.NullOr(PullRequestActor),
+  updatedBy: Schema.NullOr(PullRequestActor),
+  createdAt: Schema.NullOr(IsoDateTime),
+  updatedAt: Schema.NullOr(IsoDateTime),
+});
+export type PullRequestArtifactSummary = typeof PullRequestArtifactSummary.Type;
+
+export const PullRequestArtifact = Schema.Struct({
+  ...PullRequestArtifactSummary.fields,
+  body: Schema.String,
+});
+export type PullRequestArtifact = typeof PullRequestArtifact.Type;
+
+export const PullRequestArtifactInput = Schema.Struct({
+  ...PullRequestRef.fields,
+  artifactNumber: PositiveInt,
+});
+export type PullRequestArtifactInput = typeof PullRequestArtifactInput.Type;
+
+export const PullRequestArtifactsUnavailableReason = Schema.Literals([
+  "unsupported",
+  "feature-unavailable",
+  "permission-denied",
+  "authentication-required",
+]);
+export type PullRequestArtifactsUnavailableReason =
+  typeof PullRequestArtifactsUnavailableReason.Type;
+
+export const PullRequestArtifactsResult = Schema.Struct({
+  artifacts: Schema.Array(PullRequestArtifactSummary),
+  truncated: Schema.Boolean,
+  /** Set when the host could not serve pull request artifacts rather than returning an empty list. */
+  unavailableReason: Schema.optional(PullRequestArtifactsUnavailableReason),
+});
+export type PullRequestArtifactsResult = typeof PullRequestArtifactsResult.Type;
 
 const MAX_FILES_VIEWED_PRESSES = 500;
 

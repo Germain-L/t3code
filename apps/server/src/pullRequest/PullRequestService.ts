@@ -25,6 +25,10 @@ import {
   type PullRequestAction,
   type PullRequestActionInput,
   type PullRequestActivity,
+  type PullRequestArtifact,
+  type PullRequestArtifactInput,
+  type PullRequestArtifactSummary,
+  type PullRequestArtifactsResult,
   type PullRequestCommentInput,
   type PullRequestCommentUpdateInput,
   type PullRequestDetail,
@@ -175,7 +179,16 @@ const diffCacheEvictions = (entries: Iterable<readonly [string, PullRequestDiffR
   return evictions;
 };
 const FILES_VIEWED_CACHE_CAPACITY = 128;
+const ARTIFACTS_CACHE_CAPACITY = 64;
+const ARTIFACTS_UNAVAILABLE_CACHE_TTL = Duration.seconds(15);
+const ARTIFACTS_BODY_CACHE_BUDGET_BYTES = 16 * 1024 * 1024;
+const ARTIFACTS_BODY_SINGLE_ENTRY_MAX_BYTES = 8 * 1024 * 1024;
 const VIEWER_CACHE_CAPACITY = 32;
+
+const toArtifactSummary = ({
+  body: _body,
+  ...summary
+}: PullRequestArtifact): PullRequestArtifactSummary => summary;
 
 export type PullRequestError = PullRequestUnavailableError | PullRequestOperationError;
 
@@ -305,6 +318,12 @@ export class PullRequestService extends Context.Service<
     readonly changeBreakdown: (
       input: PullRequestRef,
     ) => Effect.Effect<PullRequestChangeBreakdown, PullRequestError>;
+    readonly artifacts: (
+      input: PullRequestRef,
+    ) => Effect.Effect<PullRequestArtifactsResult, PullRequestError>;
+    readonly artifact: (
+      input: PullRequestArtifactInput,
+    ) => Effect.Effect<PullRequestArtifact, PullRequestError>;
     readonly runAction: (
       input: PullRequestActionInput,
     ) => Effect.Effect<PullRequestSummary | undefined, PullRequestError>;
@@ -734,6 +753,10 @@ function withRateLimitBackoff(
     ...(api.getFileStats === undefined
       ? {}
       : { getFileStats: wrap("getFileStats", api.getFileStats) }),
+    ...(api.listArtifacts === undefined
+      ? {}
+      : { listArtifacts: wrap("listArtifacts", api.listArtifacts) }),
+    ...(api.getArtifact === undefined ? {} : { getArtifact: wrap("getArtifact", api.getArtifact) }),
     ...(api.setFilesViewed === undefined
       ? {}
       : { setFilesViewed: interactive("setFilesViewed", api.setFilesViewed) }),
@@ -4103,6 +4126,174 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const artifactBodyCache = new Map<
+    string,
+    {
+      readonly artifact: PullRequestArtifact;
+      readonly bytes: number;
+      readonly expiresAt: number;
+    }
+  >();
+  let artifactBodyCacheBytes = 0;
+
+  const evictExpiredArtifactBodies = (now: number) => {
+    for (const [entryKey, entry] of artifactBodyCache) {
+      if (entry.expiresAt <= now) {
+        artifactBodyCache.delete(entryKey);
+        artifactBodyCacheBytes -= entry.bytes;
+      }
+    }
+  };
+
+  const putArtifactBody = (
+    refKey: string,
+    artifact: PullRequestArtifact,
+    now: number,
+    ttlMs: number,
+  ) => {
+    const bytes = artifact.body.length * 2;
+    if (bytes > ARTIFACTS_BODY_SINGLE_ENTRY_MAX_BYTES) return;
+    evictExpiredArtifactBodies(now);
+    const entryKey = JSON.stringify([refKey, artifact.number]);
+    const existing = artifactBodyCache.get(entryKey);
+    if (existing !== undefined) {
+      artifactBodyCache.delete(entryKey);
+      artifactBodyCacheBytes -= existing.bytes;
+    }
+    while (
+      artifactBodyCache.size > 0 &&
+      artifactBodyCacheBytes + bytes > ARTIFACTS_BODY_CACHE_BUDGET_BYTES
+    ) {
+      const oldest = artifactBodyCache.entries().next().value;
+      if (oldest === undefined) break;
+      artifactBodyCache.delete(oldest[0]);
+      artifactBodyCacheBytes -= oldest[1].bytes;
+    }
+    if (artifactBodyCacheBytes + bytes <= ARTIFACTS_BODY_CACHE_BUDGET_BYTES) {
+      artifactBodyCache.set(entryKey, { artifact, bytes, expiresAt: now + ttlMs });
+      artifactBodyCacheBytes += bytes;
+    }
+  };
+
+  const readCachedArtifactBody = (refKey: string, artifactNumber: number, now: number) => {
+    const entryKey = JSON.stringify([refKey, artifactNumber]);
+    const existing = artifactBodyCache.get(entryKey);
+    if (existing === undefined) return null;
+    if (existing.expiresAt <= now) {
+      artifactBodyCache.delete(entryKey);
+      artifactBodyCacheBytes -= existing.bytes;
+      return null;
+    }
+    artifactBodyCache.delete(entryKey);
+    artifactBodyCache.set(entryKey, existing);
+    return existing.artifact;
+  };
+
+  const artifactsCache = yield* Cache.makeWith(
+    (key: string) => {
+      const ref = refOfCacheKey(key);
+      return requireProject(ref).pipe(
+        Effect.flatMap((project) => {
+          const read = project.api.listArtifacts;
+          if (read === undefined) {
+            return Effect.succeed({
+              artifacts: [],
+              truncated: false,
+              unavailableReason: "unsupported",
+            } satisfies PullRequestArtifactsResult);
+          }
+          return read({
+            cwd: project.project.workspaceRoot,
+            repository: project.repository,
+            host: project.host,
+            number: ref.number,
+          }).pipe(
+            Effect.flatMap((result) =>
+              Clock.currentTimeMillis.pipe(
+                Effect.map((now) => {
+                  const ttlMs = Duration.toMillis(
+                    detailTimeToLive(lastGoodSummary.peek(key)?.state),
+                  );
+                  for (const artifact of result.artifacts) {
+                    putArtifactBody(key, artifact, now, ttlMs);
+                  }
+                  return {
+                    artifacts: result.artifacts.map(toArtifactSummary),
+                    truncated: result.truncated,
+                    ...(result.unavailableReason === undefined
+                      ? {}
+                      : { unavailableReason: result.unavailableReason }),
+                  } satisfies PullRequestArtifactsResult;
+                }),
+              ),
+            ),
+            Effect.mapError(toPullRequestError("artifacts")),
+          );
+        }),
+      );
+    },
+    {
+      capacity: ARTIFACTS_CACHE_CAPACITY,
+      timeToLive: (exit, key) => {
+        if (!Exit.isSuccess(exit)) return Duration.zero;
+        if (exit.value.unavailableReason !== undefined) return ARTIFACTS_UNAVAILABLE_CACHE_TTL;
+        return detailTimeToLive(lastGoodSummary.peek(key)?.state);
+      },
+    },
+  );
+
+  const artifactUncached = Effect.fn("PullRequestService.artifact")(function* (
+    input: PullRequestArtifactInput,
+  ) {
+    const key = refCacheKey(input);
+    const now = yield* Clock.currentTimeMillis;
+    const cached = readCachedArtifactBody(key, input.artifactNumber, now);
+    if (cached !== null) return cached;
+    const project = yield* requireProject(input);
+    const ttlMs = Duration.toMillis(detailTimeToLive(lastGoodSummary.peek(key)?.state));
+    if (project.api.getArtifact !== undefined) {
+      const loaded = yield* project.api
+        .getArtifact({
+          cwd: project.project.workspaceRoot,
+          repository: project.repository,
+          host: project.host,
+          number: input.number,
+          artifactNumber: input.artifactNumber,
+        })
+        .pipe(Effect.mapError(toPullRequestError("artifact")));
+      putArtifactBody(key, loaded, yield* Clock.currentTimeMillis, ttlMs);
+      return loaded;
+    }
+    if (project.api.listArtifacts === undefined) {
+      return yield* new PullRequestOperationError({
+        operation: "artifact",
+        detail: "Pull request artifacts are not supported on this host.",
+        reason: "not-found",
+      });
+    }
+    const listed = yield* project.api
+      .listArtifacts({
+        cwd: project.project.workspaceRoot,
+        repository: project.repository,
+        host: project.host,
+        number: input.number,
+      })
+      .pipe(Effect.mapError(toPullRequestError("artifact")));
+    const loadedAt = yield* Clock.currentTimeMillis;
+    for (const item of listed.artifacts) {
+      putArtifactBody(key, item, loadedAt, ttlMs);
+    }
+    const matched = listed.artifacts.find((item) => item.number === input.artifactNumber);
+    if (matched === undefined) {
+      return yield* new PullRequestOperationError({
+        operation: "artifact",
+        detail: `Artifact #${input.artifactNumber} was not found on pull request #${input.number}.`,
+        reason: "not-found",
+      });
+    }
+    return matched;
+  });
+
   const previewCache = yield* Cache.makeWith(
     (key: string) => {
       return previewUncached(refOfCacheKey(key));
@@ -4584,6 +4775,8 @@ const make = Effect.gen(function* () {
     listingsEpoch = ++epochCounter;
     everyRefEpoch = listingsEpoch;
     everyFileRevisionEpoch = ++epochCounter;
+    artifactBodyCache.clear();
+    artifactBodyCacheBytes = 0;
     clearFullWorkspaceRepoIndex();
     viewersByHost.clear();
     yield* Cache.invalidateAll(viewerFlights);
@@ -5066,6 +5259,8 @@ const make = Effect.gen(function* () {
     changeBreakdown: credentialCached((input) =>
       Cache.get(changeBreakdownCache, refCacheKey(input)),
     ),
+    artifacts: credentialCached((input) => Cache.get(artifactsCache, refCacheKey(input))),
+    artifact: credentialCached(artifactUncached),
     runAction: runActionAndInvalidate,
     checkLogs,
     rerunChecks,

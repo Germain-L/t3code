@@ -34,6 +34,7 @@ import {
   type PullRequestAction,
   type PullRequestStackHead,
   type PullRequestActor,
+  type PullRequestArtifact,
   type PullRequestReferenceCandidate,
   type PullRequestComment,
   type PullRequestCommit,
@@ -126,6 +127,8 @@ import {
   toViewerPermissions,
   decodePullRequestFilesJson,
   decodePullRequestStacksJson,
+  decodePullRequestArtifactsJson,
+  decodePullRequestArtifactDetailJson,
   buildLabelRequest,
   PULL_REQUEST_SEARCH_MAX_ROWS,
   gitHubReactionContent,
@@ -156,6 +159,7 @@ import {
   type ProviderCheckReference,
   type ProviderCheckRerun,
   type ProviderListCursor,
+  type ProviderPullRequestArtifacts,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 
 export class GitHubPullRequestReadError extends Schema.TaggedError<GitHubPullRequestReadError>()(
@@ -756,6 +760,21 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly host: string;
       readonly number: number;
     }) => Effect.Effect<GitHubPullRequestFileStats, GitHubPullRequestApiError>;
+
+    readonly listPullRequestArtifacts: (input: {
+      readonly cwd: string;
+      readonly repository: string;
+      readonly host: string;
+      readonly number: number;
+    }) => Effect.Effect<ProviderPullRequestArtifacts, GitHubPullRequestApiError>;
+
+    readonly getPullRequestArtifact: (input: {
+      readonly cwd: string;
+      readonly repository: string;
+      readonly host: string;
+      readonly number: number;
+      readonly artifactNumber: number;
+    }) => Effect.Effect<PullRequestArtifact, GitHubPullRequestApiError>;
 
     /**
      * GitHub takes a single path per mutation, so a burst is batched with aliases into one
@@ -3615,6 +3634,183 @@ export const make = Effect.gen(function* () {
             truncated,
           })),
         );
+      },
+    ),
+
+    listPullRequestArtifacts: Effect.fn("GitHubPullRequestApi.listPullRequestArtifacts")(
+      function* (input) {
+        const lookup = pullRequestLookup(input);
+        if (lookup === null) {
+          return yield* new GitHubRepositorySelectorError({
+            cwd: input.cwd,
+            operation: "listPullRequestArtifacts",
+          });
+        }
+        const host = normalizeHost(input.host);
+        const ARTIFACTS_INITIAL_PAGE_SIZE = 30;
+        const ARTIFACTS_MAX_REQUESTS = 8;
+        const ARTIFACTS_MAX_COUNT = 150;
+        const ARTIFACTS_MAX_TOTAL_BYTES = 12 * 1024 * 1024;
+        const artifacts: Array<PullRequestArtifact> = [];
+        const seenIds = new Set<string>();
+        let totalBytes = 0;
+        let truncated = false;
+        let exhausted = false;
+        let perPage = ARTIFACTS_INITIAL_PAGE_SIZE;
+        let page = 1;
+        let requests = 0;
+
+        while (requests < ARTIFACTS_MAX_REQUESTS && artifacts.length < ARTIFACTS_MAX_COUNT) {
+          requests += 1;
+          const response = yield* api.rest({
+            host,
+            operation: "listPullRequestArtifacts",
+            path: `repos/${lookup.owner}/${lookup.name}/pulls/${input.number}/artifacts?commit_oid=all&per_page=${perPage}&page=${page}`,
+          });
+          if (response.truncated) {
+            // A page containing large self-contained HTML reports can exceed GitHubRest's 8 MB cap;
+            // halve per_page to recover the rest of the list, or skip a single >8 MB artifact.
+            if (perPage > 1) {
+              const nextPerPage = Math.max(1, Math.floor(perPage / 2));
+              page = Math.floor(((page - 1) * perPage) / nextPerPage) + 1;
+              perPage = nextPerPage;
+              continue;
+            }
+            truncated = true;
+            page += 1;
+            continue;
+          }
+          const decoded = decodePullRequestArtifactsJson(response.body, {
+            host,
+            owner: lookup.owner,
+            name: lookup.name,
+            pullNumber: input.number,
+          });
+          if (!Result.isSuccess(decoded)) {
+            return yield* new GitHubPullRequestReadError({
+              cwd: input.cwd,
+              operation: "listPullRequestArtifacts",
+              cause: decoded.failure,
+            });
+          }
+          let budgetReached = false;
+          for (const artifact of decoded.success.artifacts) {
+            if (seenIds.has(artifact.id)) continue;
+            if (artifacts.length >= ARTIFACTS_MAX_COUNT) {
+              truncated = true;
+              budgetReached = true;
+              break;
+            }
+            const sizeBytes = artifact.body.length * 2;
+            if (artifacts.length > 0 && totalBytes + sizeBytes > ARTIFACTS_MAX_TOTAL_BYTES) {
+              truncated = true;
+              budgetReached = true;
+              break;
+            }
+            seenIds.add(artifact.id);
+            artifacts.push(artifact);
+            totalBytes += sizeBytes;
+          }
+          if (budgetReached) break;
+          const linkHeader = response.headers.link ?? "";
+          const hasNextPage = /<[^>]+>;\s*rel="next"/i.test(linkHeader);
+          if (!hasNextPage || decoded.success.rawCount === 0) {
+            exhausted = true;
+            break;
+          }
+          page += 1;
+        }
+        if (!exhausted) {
+          truncated = true;
+        }
+        return { artifacts, truncated } satisfies ProviderPullRequestArtifacts;
+      },
+      Effect.catchTags({
+        GitHubApiNotFoundError: () =>
+          Effect.succeed({
+            artifacts: [],
+            truncated: false,
+            unavailableReason: "feature-unavailable",
+          } satisfies ProviderPullRequestArtifacts),
+        GitHubApiAuthenticationError: () =>
+          Effect.succeed({
+            artifacts: [],
+            truncated: false,
+            unavailableReason: "authentication-required",
+          } satisfies ProviderPullRequestArtifacts),
+        GitHubNotSignedInError: () =>
+          Effect.succeed({
+            artifacts: [],
+            truncated: false,
+            unavailableReason: "authentication-required",
+          } satisfies ProviderPullRequestArtifacts),
+        GitHubHostDisabledError: () =>
+          Effect.succeed({
+            artifacts: [],
+            truncated: false,
+            unavailableReason: "authentication-required",
+          } satisfies ProviderPullRequestArtifacts),
+        GitHubCliMissingError: () =>
+          Effect.succeed({
+            artifacts: [],
+            truncated: false,
+            unavailableReason: "authentication-required",
+          } satisfies ProviderPullRequestArtifacts),
+        SettingsSecretUnresolvedError: () =>
+          Effect.succeed({
+            artifacts: [],
+            truncated: false,
+            unavailableReason: "authentication-required",
+          } satisfies ProviderPullRequestArtifacts),
+        GitHubApiResponseError: (error) =>
+          GitHubRequestPolicy.isForbiddenResponse(error)
+            ? Effect.succeed({
+                artifacts: [],
+                truncated: false,
+                unavailableReason: "permission-denied",
+              } satisfies ProviderPullRequestArtifacts)
+            : Effect.fail(error),
+      }),
+    ),
+
+    getPullRequestArtifact: Effect.fn("GitHubPullRequestApi.getPullRequestArtifact")(
+      function* (input) {
+        const lookup = pullRequestLookup(input);
+        if (lookup === null) {
+          return yield* new GitHubRepositorySelectorError({
+            cwd: input.cwd,
+            operation: "getPullRequestArtifact",
+          });
+        }
+        const host = normalizeHost(input.host);
+        const response = yield* api.rest({
+          host,
+          operation: "getPullRequestArtifact",
+          path: `repos/${lookup.owner}/${lookup.name}/pulls/${input.number}/artifacts/${input.artifactNumber}?per_page=1`,
+        });
+        if (response.truncated) {
+          return yield* new GitHubPullRequestReadError({
+            cwd: input.cwd,
+            operation: "getPullRequestArtifact",
+            cause: new Error("Artifact response exceeded the size limit."),
+          });
+        }
+        const decoded = decodePullRequestArtifactDetailJson(response.body, {
+          host,
+          owner: lookup.owner,
+          name: lookup.name,
+          pullNumber: input.number,
+        });
+        if (!Result.isSuccess(decoded) || decoded.success === null) {
+          return yield* new GitHubPullRequestReadError({
+            cwd: input.cwd,
+            operation: "getPullRequestArtifact",
+            cause: Result.isFailure(decoded)
+              ? decoded.failure
+              : new Error("Artifact payload was incomplete."),
+          });
+        }
+        return decoded.success;
       },
     ),
 

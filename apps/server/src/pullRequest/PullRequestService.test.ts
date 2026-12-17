@@ -4099,3 +4099,103 @@ it.effect("pauses anonymous Bitbucket reads and resumes background reads after c
     ),
   ),
 );
+
+it.effect(
+  "reads pull request artifact metadata, serves bodies from bounded cache with fallback, and returns unsupported otherwise",
+  () =>
+    Effect.gen(function* () {
+      let listCalls = 0;
+      let getCalls = 0;
+      const github = fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+        listArtifacts: () =>
+          Effect.sync(() => {
+            listCalls += 1;
+            return {
+              truncated: false,
+              artifacts: [
+                {
+                  id: String(listCalls),
+                  number: 4,
+                  name: "Assessment",
+                  kind: "markdown" as const,
+                  bodyBytes: 5,
+                  body: `Run ${listCalls}`,
+                  url: "https://github.com/acme/web/pull/1/artifacts/4",
+                  commitOid: "a".repeat(40),
+                  creator: null,
+                  updatedBy: null,
+                  createdAt: null,
+                  updatedAt: null,
+                },
+              ],
+            };
+          }),
+        getArtifact: ({ artifactNumber }) =>
+          Effect.sync(() => {
+            getCalls += 1;
+            return {
+              id: `direct-${artifactNumber}`,
+              number: artifactNumber,
+              name: "Direct Artifact",
+              kind: "html" as const,
+              bodyBytes: 11,
+              body: "<h1>Hi</h1>",
+              url: `https://github.com/acme/web/pull/1/artifacts/${artifactNumber}`,
+              commitOid: "a".repeat(40),
+              creator: null,
+              updatedBy: null,
+              createdAt: null,
+              updatedAt: null,
+            };
+          }),
+      });
+      const gitlab = fakePullRequestProvider(SourceControlProviderKind.make("gitlab"), {});
+      const service = yield* makeService({
+        projects: [
+          project({ id: "p-gh", title: "web", workspaceRoot: "/gh", repository: "acme/web" }),
+          project({
+            id: "p-gl",
+            title: "gl",
+            workspaceRoot: "/gl",
+            repository: "acme/gl",
+            provider: "gitlab",
+            host: "gitlab.com",
+          }),
+        ],
+        providers: [github, gitlab],
+      });
+      const ghRef = { projectId: "p-gh" as ProjectId, repository: "acme/web", number: 1 };
+      const glRef = { projectId: "p-gl" as ProjectId, repository: "acme/gl", number: 2 };
+
+      const unsupported = yield* service.artifacts(glRef);
+      expect(unsupported).toEqual({
+        artifacts: [],
+        truncated: false,
+        unavailableReason: "unsupported",
+      });
+
+      const first = yield* service.artifacts(ghRef);
+      const cached = yield* service.artifacts(ghRef);
+      expect(first.artifacts[0]).toMatchObject({ number: 4, name: "Assessment", bodyBytes: 5 });
+      expect("body" in (first.artifacts[0] ?? {})).toBe(false);
+      expect(cached.artifacts[0]?.id).toBe("1");
+      expect(listCalls).toBe(1);
+
+      // Listing already populated the body cache, so reading #4 spends no extra host call.
+      const cachedBody = yield* service.artifact({ ...ghRef, artifactNumber: 4 });
+      expect(cachedBody.body).toBe("Run 1");
+      expect(getCalls).toBe(0);
+
+      // A cache-missed artifact number falls back to getArtifact.
+      const directBody = yield* service.artifact({ ...ghRef, artifactNumber: 9 });
+      expect(directBody.body).toBe("<h1>Hi</h1>");
+      expect(getCalls).toBe(1);
+
+      yield* service.invalidate({ reference: ghRef });
+      const refreshedList = yield* service.artifacts(ghRef);
+      const refreshedBody = yield* service.artifact({ ...ghRef, artifactNumber: 4 });
+      expect(refreshedList.artifacts[0]?.id).toBe("2");
+      expect(refreshedBody.body).toBe("Run 2");
+      expect(listCalls).toBe(2);
+    }),
+);

@@ -7,6 +7,7 @@ import { GraphQL } from "effect/graphql";
 import type {
   PullRequestStackMembership,
   PullRequestActor,
+  PullRequestArtifact,
   PullRequestReferenceCandidate,
   PullRequestPreview,
   PullRequestCheck,
@@ -2117,4 +2118,113 @@ export function decodePullRequestStacksJson(
       state: toState({ state: pullRequest.state, mergedAt: pullRequest.merged_at }),
     })),
   });
+}
+
+const RawArtifactActorSchema = Schema.Struct({
+  login: Schema.String,
+  id: Schema.optional(Schema.NullOr(Schema.Union([Schema.Int, Schema.String]))),
+});
+
+const RawArtifactSchema = Schema.Struct({
+  id: Schema.Union([Schema.Int, Schema.String]),
+  number: Schema.Int,
+  name: Schema.String,
+  type: Schema.optional(Schema.NullOr(Schema.String)),
+  body: Schema.String,
+  commit_oid: Schema.optional(Schema.NullOr(Schema.String)),
+  creator: Schema.optional(Schema.NullOr(RawArtifactActorSchema)),
+  updated_by_actor: Schema.optional(Schema.NullOr(RawArtifactActorSchema)),
+  created_at: Schema.optional(Schema.NullOr(Schema.String)),
+  updated_at: Schema.optional(Schema.NullOr(Schema.String)),
+});
+
+const decodeArtifactListEnvelope = decodeJsonResult(Schema.Array(Schema.Unknown));
+const decodeArtifactRow = Schema.decodeUnknownOption(RawArtifactSchema);
+const decodeArtifactDetailEnvelope = decodeJsonResult(
+  Schema.Struct({
+    artifact: RawArtifactSchema,
+  }),
+);
+const utf8Encoder = new TextEncoder();
+
+function toArtifactActor(
+  raw: typeof RawArtifactActorSchema.Type | null | undefined,
+): PullRequestActor | null {
+  const login = trimmed(raw?.login);
+  if (login === null) return null;
+  return {
+    ...(login.toLowerCase().endsWith("[bot]") ? { isBot: true } : {}),
+    login,
+    name: null,
+    avatarUrl: null,
+  };
+}
+
+function toPullRequestArtifact(
+  row: typeof RawArtifactSchema.Type,
+  input: {
+    readonly host: string;
+    readonly owner: string;
+    readonly name: string;
+    readonly pullNumber: number;
+  },
+): PullRequestArtifact | null {
+  const id = trimmed(String(row.id));
+  const name = trimmed(row.name);
+  if (id === null || name === null || !Number.isSafeInteger(row.number) || row.number < 1) {
+    return null;
+  }
+  const kind = row.type?.trim().toLowerCase() === "embedded_html" ? "html" : "markdown";
+  return {
+    id,
+    number: row.number,
+    name,
+    kind,
+    bodyBytes: utf8Encoder.encode(row.body).byteLength,
+    body: row.body,
+    url: `https://${input.host}/${input.owner}/${input.name}/pull/${input.pullNumber}/artifacts/${row.number}`,
+    commitOid: trimmed(row.commit_oid),
+    creator: toArtifactActor(row.creator),
+    updatedBy: toArtifactActor(row.updated_by_actor),
+    createdAt: trimmed(row.created_at),
+    updatedAt: trimmed(row.updated_at),
+  };
+}
+
+export function decodePullRequestArtifactsJson(
+  raw: string,
+  input: {
+    readonly host: string;
+    readonly owner: string;
+    readonly name: string;
+    readonly pullNumber: number;
+  },
+): Result.Result<
+  { readonly artifacts: ReadonlyArray<PullRequestArtifact>; readonly rawCount: number },
+  DecodeFailure
+> {
+  const decoded = decodeArtifactListEnvelope(raw);
+  if (!Result.isSuccess(decoded)) return Result.fail(decoded.failure);
+  const artifacts: Array<PullRequestArtifact> = [];
+  for (const entry of decoded.success) {
+    const row = decodeArtifactRow(entry);
+    if (row._tag !== "Some") continue;
+    const artifact = toPullRequestArtifact(row.value, input);
+    if (artifact !== null) artifacts.push(artifact);
+  }
+  return Result.succeed({ artifacts, rawCount: decoded.success.length });
+}
+
+export function decodePullRequestArtifactDetailJson(
+  raw: string,
+  input: {
+    readonly host: string;
+    readonly owner: string;
+    readonly name: string;
+    readonly pullNumber: number;
+  },
+): Result.Result<PullRequestArtifact | null, DecodeFailure> {
+  const decoded = decodeArtifactDetailEnvelope(raw);
+  if (!Result.isSuccess(decoded)) return Result.fail(decoded.failure);
+  return Result.succeed(toPullRequestArtifact(decoded.success.artifact, input));
 }

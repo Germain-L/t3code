@@ -150,3 +150,18 @@ it("finds a review with no text of its own through the earliest comment it poste
   );
   expect(resolvePullRequestReviewAnchor("issuecomment-9", [], threads)).toBe("issuecomment-9");
 });
+
+it("parses GitHub pull request artifact tab and artifact number URLs", () => {
+  expect(parsePullRequestAnchor(`${url}/artifacts`)).toEqual({ kind: "artifacts" });
+  expect(parsePullRequestAnchor(`${url}/artifacts/`)).toEqual({ kind: "artifacts" });
+  expect(parsePullRequestAnchor(`${url}/artifacts/4`)).toEqual({
+    kind: "artifacts",
+    artifactNumber: 4,
+  });
+  expect(parsePullRequestAnchor(`${url}/artifacts/4/`)).toEqual({
+    kind: "artifacts",
+    artifactNumber: 4,
+  });
+  expect(parsePullRequestAnchor(`${url}/artifacts/0`)).toBeNull();
+  expect(parsePullRequestAnchor(`${url}/artifacts/not-a-number`)).toBeNull();
+});

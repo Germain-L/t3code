@@ -9,6 +9,8 @@ import {
   toPullRequestWatchFingerprint,
   decodePullRequestFilesJson,
   decodePullRequestStacksJson,
+  decodePullRequestArtifactsJson,
+  decodePullRequestArtifactDetailJson,
   LenientPullRequestList,
   reviewThreadConversation,
   toPullRequestActivityPage,
@@ -1255,5 +1257,125 @@ describe("pull request watch fingerprints", () => {
     // GitHub's totalCount counts every timeline item, whatever itemTypes asks for.
     const queued = fingerprint({ ...base, timelineItems: 4 });
     expect(queued.status).toBe(before.status);
+  });
+});
+
+describe("decodePullRequestArtifactsJson", () => {
+  it("decodes markdown and embedded_html artifacts and skips malformed rows", () => {
+    const raw = JSON.stringify([
+      {
+        id: 299977,
+        number: 4,
+        type: "generic",
+        name: "Assessment",
+        body: "# Summary\nAll good",
+        commit_oid: "969d614991210b9c6120bee0fe6ddd47afd1f1c6",
+        creator: { login: "alice", id: 1 },
+        updated_by_actor: { login: "alice", id: 1 },
+        created_at: "2026-12-14T19:42:00Z",
+        updated_at: "2026-12-14T19:45:00Z",
+      },
+      {
+        id: 299988,
+        number: 5,
+        type: "embedded_html",
+        name: "Visual Diff",
+        body: "<!doctype html><html><body>diff</body></html>",
+        commit_oid: null,
+        creator: { login: "github-actions[bot]", id: 41898282 },
+        updated_by_actor: null,
+        created_at: "2026-12-14T21:34:17Z",
+        updated_at: null,
+      },
+      {
+        id: 300000,
+        number: 0,
+        type: "generic",
+        name: "Invalid zero number",
+        body: "",
+      },
+      {
+        id: 300001,
+        number: 6,
+        type: "generic",
+        name: "Null body row",
+        body: null,
+      },
+    ]);
+
+    const decoded = decodePullRequestArtifactsJson(raw, {
+      host: "github.com",
+      owner: "acme",
+      name: "web",
+      pullNumber: 12,
+    });
+    expect(Result.isSuccess(decoded)).toBe(true);
+    if (!Result.isSuccess(decoded)) return;
+    expect(decoded.success.rawCount).toBe(4);
+    expect(decoded.success.artifacts).toEqual([
+      {
+        id: "299977",
+        number: 4,
+        name: "Assessment",
+        kind: "markdown",
+        bodyBytes: 18,
+        body: "# Summary\nAll good",
+        url: "https://github.com/acme/web/pull/12/artifacts/4",
+        commitOid: "969d614991210b9c6120bee0fe6ddd47afd1f1c6",
+        creator: { login: "alice", name: null, avatarUrl: null },
+        updatedBy: { login: "alice", name: null, avatarUrl: null },
+        createdAt: "2026-12-14T19:42:00Z",
+        updatedAt: "2026-12-14T19:45:00Z",
+      },
+      {
+        id: "299988",
+        number: 5,
+        name: "Visual Diff",
+        kind: "html",
+        bodyBytes: 45,
+        body: "<!doctype html><html><body>diff</body></html>",
+        url: "https://github.com/acme/web/pull/12/artifacts/5",
+        commitOid: null,
+        creator: { isBot: true, login: "github-actions[bot]", name: null, avatarUrl: null },
+        updatedBy: null,
+        createdAt: "2026-12-14T21:34:17Z",
+        updatedAt: null,
+      },
+    ]);
+  });
+
+  it("decodes a single artifact detail payload and rejects non-array list payloads", () => {
+    const detail = decodePullRequestArtifactDetailJson(
+      JSON.stringify({
+        artifact: {
+          id: 299988,
+          number: 5,
+          type: "embedded_html",
+          name: "Visual Diff",
+          body: "<h1>Hi</h1>",
+          commit_oid: null,
+          creator: { login: "alice", id: 1 },
+          updated_by_actor: null,
+          created_at: "2026-12-14T21:34:17Z",
+          updated_at: null,
+        },
+        versions: [],
+        has_next_page: false,
+      }),
+      { host: "github.com", owner: "acme", name: "web", pullNumber: 12 },
+    );
+    expect(Result.isSuccess(detail)).toBe(true);
+    if (Result.isSuccess(detail)) {
+      expect(detail.success?.number).toBe(5);
+      expect(detail.success?.bodyBytes).toBe(11);
+    }
+
+    const decoded = decodePullRequestArtifactsJson('{"message":"nope"}', {
+      host: "github.com",
+      owner: "acme",
+      name: "web",
+      pullNumber: 12,
+    });
+    expect(Result.isFailure(decoded)).toBe(true);
   });
 });

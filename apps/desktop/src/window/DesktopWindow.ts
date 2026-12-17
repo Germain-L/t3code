@@ -874,6 +874,17 @@ export const make = Effect.gen(function* () {
         void runPromise(electronShell.openExternal(url));
       }
     });
+    // Sandboxed srcdoc frames (e.g. untrusted PR HTML artifacts) must never navigate away from
+    // their initial document and escape the prepended CSP.
+    const preventSrcdocSubframeNavigation = (
+      details: Electron.Event<Electron.WebContentsWillFrameNavigateEventParams>,
+    ) => {
+      if (details.isMainFrame || details.url === "about:srcdoc") return;
+      if (details.frame?.url === "about:srcdoc") {
+        details.preventDefault();
+      }
+    };
+    window.webContents.on("will-frame-navigate", preventSrcdocSubframeNavigation);
 
     const quitShortcutHandler = makeQuitShortcutHandler({
       platform: environment.platform,
@@ -934,6 +945,7 @@ export const make = Effect.gen(function* () {
           void runPromise(electronShell.openExternal(url));
         }
       });
+      popout.webContents.on("will-frame-navigate", preventSrcdocSubframeNavigation);
       popout.once("closed", () => {
         threadPopouts.delete(frameName);
         if (threadPopouts.size === 0 && !window.isDestroyed()) {

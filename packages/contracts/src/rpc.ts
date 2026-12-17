@@ -257,6 +257,9 @@ import { PullRequestReviewGuideResult } from "./pullRequestReviewGuide.ts";
 import {
   PullRequestActionInput,
   PullRequestActivity,
+  PullRequestArtifact,
+  PullRequestArtifactInput,
+  PullRequestArtifactsResult,
   PullRequestChangeBreakdown,
   PullRequestCommentInput,
   PullRequestCommentUpdateInput,
@@ -743,6 +746,8 @@ export const WS_METHODS = {
   pullRequestsDiffFileContents: "pullRequests.diffFileContents",
   pullRequestsFilesViewed: "pullRequests.filesViewed",
   pullRequestsChangeBreakdown: "pullRequests.changeBreakdown",
+  pullRequestsArtifacts: "pullRequests.artifacts",
+  pullRequestsArtifact: "pullRequests.artifact",
   pullRequestsSetFilesViewed: "pullRequests.setFilesViewed",
   pullRequestsRunAction: "pullRequests.runAction",
   pullRequestsUpdate: "pullRequests.update",
@@ -1479,6 +1484,18 @@ const WsPullRequestsFilesViewedRpc = Rpc.make(WS_METHODS.pullRequestsFilesViewed
 const WsPullRequestsChangeBreakdownRpc = Rpc.make(WS_METHODS.pullRequestsChangeBreakdown, {
   payload: PullRequestRef,
   success: PullRequestChangeBreakdown,
+  error: PullRequestRpcError,
+});
+
+const WsPullRequestsArtifactsRpc = Rpc.make(WS_METHODS.pullRequestsArtifacts, {
+  payload: PullRequestRef,
+  success: PullRequestArtifactsResult,
+  error: PullRequestRpcError,
+});
+
+const WsPullRequestsArtifactRpc = Rpc.make(WS_METHODS.pullRequestsArtifact, {
+  payload: PullRequestArtifactInput,
+  success: PullRequestArtifact,
   error: PullRequestRpcError,
 });
 
@@ -2880,6 +2897,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsPullRequestsDiffFileContentsRpc,
   WsPullRequestsFilesViewedRpc,
   WsPullRequestsChangeBreakdownRpc,
+  WsPullRequestsArtifactsRpc,
+  WsPullRequestsArtifactRpc,
   WsPullRequestsSetFilesViewedRpc,
   WsPullRequestsRunActionRpc,
   WsPullRequestsUpdateRpc,
